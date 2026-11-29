@@ -1,5 +1,53 @@
 # Changelog
 
+## v2.0.5 — 2026-11-29 — 追走廊道亮度、脚步声像、世界观引用闭环
+
+**`chase` 追逐场景「几乎全黑」定性为渲染问题**
+- 用像素基线打到 45% 行程复核：`struct 13%`（安卓）/ `11.3%`（iPhone 14），但截图里人影、顶部灯板、终点都正常渲染——判定与触发没问题，是 `light:'dark'` 的材质基色太低
+- `buildWalkMesh` 深空配色整体上抬约 40%：`wallC [40,48,64]→[58,70,92]`、`floorC [24,30,42]→[34,42,58]`、`ceilC [16,20,30]→[26,32,46]`
+- 复测 `struct` 提升到 **56.7% / 56.8%**，`subject` 57.1% / 58.2%，`lower` 88% / 88.4%；`layers` 与 `corridor`/`gate`/`leave` 三个走位场景指标逐位不变
+
+**脚步音空间化**
+- `AU.tone()` 增加 `pan` 参数，`createStereoPanner` 可用时按声像分边，不可用时直连 `destination` 保证旧设备不报错
+- 脚步 pan = 左右脚互反 `±0.30` + 贴墙偏移 `(px/hw)*0.45` + 转向角速度 `va*0.12`，夹在 `±0.9` 内
+- 新增 `echo-v14/probe-step-pan.mjs`：贴左墙 avg `-0.283`、贴右墙 `+0.283`、居中 `0.000`、持续右转 `+0.139`，三项方向断言全绿
+
+**世界观未引用节点清零**
+- `NODE_NO_REF` 7 个（`p0_params`、`b1_habitat2`、`battle_memories`、`e1_annex_force`、`i_rest_fail`、`battle_guard`、`e0_aiden`）全部通过补正文接入实体，零新增节点、零删除标记
+- 涉及实体：透镜跃迁、深空打捞业、拒绝者、乐园、引力回波、守墓体、圣坛、意识科学、接口体
+- 校验结果 `errors 0 / warns 4 → 3`，`THIN_NODE` 14 → 12，`FAT_NODE` 保持 6；剩余 4 个 `BACKDROP_ONLY` 为百科专属背景，设计允许
+
+**语言包同步**
+- `i18n/zh-CN`、`zh-TW`、`en` 三包同步上述 7 个节点的 `text` / `intro`，各 510 条，`generated` 更新至 2026-11-29
+
+**回归**
+- `probe-b3` 9/9、`walkall` 20/20、`allscenes` 四档 8 路径、`probe-step-pan` 4 用例、`check-all.sh` `ALL WORLD CHECKS PASSED`
+- 新增节点文本冒烟：69 个非战斗节点 `showNode` + 打字机 flush 后正文全部非空，4 个战斗节点 `intro` 非空，渲染异常 0
+- 单文件 167,983 B → 169,090 B（220 KB 门槛的 75.0%）
+
+**本地资产（本次未入库，待 i18n 接入主线时一并提交）**
+- `tools/check-packs.mjs` 的 `LANGS` 提取改为三写法兜底、无 `LANGS` 时降级告警；`i18n` 三包补齐 `source`/`method` 元字段（文案键本就齐平，各 510 条）
+
+## v2.0.4 — 2026-11-28 — 体验打磨：安装提示、错误降级、死标记回收
+
+**PWA 安装提示**
+- 新增 `#pwaBar` 安装提示条：捕获 `beforeinstallprompt` 暂存事件，点击「安装」调用 `prompt()`；`appinstalled` 后自动收起
+- 关闭状态持久化到 `localStorage['deep_space_echoes_pwa_dismiss_v1']`，不再反复打扰；`standalone` 运行态或 `file://` 打开时不显示
+- 按钮命中区 ≥44×44px，`role=region` + `aria-label`，`prefers-reduced-motion` 下关闭入场动画
+
+**错误边界与降级**
+- 新增统一降级入口 `degrade(kind,msg)`，同类问题只提示一次
+- **Canvas 不可用**：`cx` 取 2D 上下文失败时不再于 `sizeSky` 抛错中断整页脚本（此前会导致画面全黑），改走纯文字模式 + `html.no-canvas` 深空渐变底色；分享图 `genCard` 同步兜底
+- **localStorage 满/被禁**：`save()` 区分配额超限与存储禁用并给出对应提示，不再静默丢档
+- **AudioContext 失败**：自动静音并提示，`resume()` 补 `.catch()`，消除未捕获拒绝
+
+**死标记回收**
+- `fast` / `slow`（`p0_warp` 跃迁方式）、`keeper_stay`（`m_keeper_1` 留在圣坛）此前只写不读。现以 `alt` 变体文案接入：全速跃迁多一段船壳火花，低速跃迁多一段安睡描写，从守夜人线折返 `e1_sanctum` 时补一句回望，三类选择的心境差异真正落到文本上
+
+**回归**
+- smoke-test **63 项全通过、0 warning**（此前 `flags written but never read` 告警清零）；节点数 73 / 结局 9 / 成就 16 / 密录 17 均未变化
+- 新增探针实测：三条降级路径注入故障后均正确提示且剧情可继续；三条标记分支文案均按预期渲染
+
 ## v2.0.3 — 2026-11-27 — 移动端 3D 步行显示与操作修复
 
 **主廊道「显示很奇怪、无法操作」的根因**

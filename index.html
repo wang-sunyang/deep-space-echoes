@@ -178,6 +178,30 @@ html.reduced-motion *{animation:none!important;transition:none!important;}
   :root{--txt:#ffffff;--dim:#7ea3bd;}
   .choice{border-color:rgba(127,231,255,.55);}
 }
+
+/* ================= PWA 安装提示条 ================= */
+#pwaBar{position:fixed;left:50%;transform:translateX(-50%);
+  bottom:calc(env(safe-area-inset-bottom) + 14px);width:calc(100% - 32px);max-width:420px;
+  display:none;align-items:center;gap:10px;padding:12px 14px;border-radius:14px;
+  background:rgba(10,20,32,.94);border:1px solid rgba(127,231,255,.35);
+  box-shadow:0 8px 28px rgba(0,0,0,.5);z-index:58;pointer-events:auto;
+  transition:opacity .18s ease,transform .18s ease;}
+#pwaBar.on{display:flex;animation:pwaIn .2s ease both;}
+@keyframes pwaIn{from{opacity:0;transform:translateX(-50%) translateY(6px);}to{opacity:1;transform:translateX(-50%) translateY(0);}}
+#pwaTxt{flex:1;font-size:13px;line-height:1.5;color:var(--txt);}
+#pwaTxt b{color:var(--cyan);font-weight:600;}
+#pwaGo{min-height:44px;padding:0 16px;border-radius:10px;border:1px solid rgba(127,231,255,.5);
+  background:rgba(127,231,255,.18);color:#dff6ff;font-size:13px;font-weight:600;}
+#pwaGo:active{background:rgba(127,231,255,.32);}
+#pwaNo{min-width:44px;min-height:44px;background:none;border:0;color:var(--dim);font-size:18px;}
+#pwaNo:active{color:var(--txt);}
+@media (prefers-reduced-motion: reduce){
+  #pwaBar{transition:none;}
+  #pwaBar.on{animation:none;}
+}
+/* 画布不可用时的纯文字兜底底色 */
+html.no-canvas #sky{display:none;}
+html.no-canvas body{background:radial-gradient(circle at 50% 28%,#0b1a2b 0%,#04060c 72%);background-attachment:fixed;}
 </style>
 </head>
 <body>
@@ -187,6 +211,11 @@ html.reduced-motion *{animation:none!important;transition:none!important;}
   <div id="whTip"></div>
   <div id="whMsg" style="display:none"></div>
   <button id="whEnter" style="display:none" onclick="enterGate()">进入</button>
+</div>
+<div id="pwaBar" role="region" aria-label="安装到桌面提示">
+  <div id="pwaTxt">把《深空回响》<b>装到桌面</b>，断网也能读。</div>
+  <button id="pwaGo" type="button">安装</button>
+  <button id="pwaNo" type="button" aria-label="关闭安装提示">✕</button>
 </div>
 <div id="app">
   <div id="hud">
@@ -333,11 +362,23 @@ const S={node:'',o2:100,en:60,hp:100,flags:{},items:{o2can:1,bat:1},log:[],stats
 
 /* ================= 音频 ================= */
 const AU={ctx:null,on:true,
-  init(){if(!this.ctx){try{this.ctx=new (window.AudioContext||window.webkitAudioContext)()}catch(e){}}if(this.ctx&&this.ctx.state==='suspended')this.ctx.resume();},
-  tone(f,d,type,vol,delay){if(!this.on||!this.ctx)return;try{
+  init(){
+    if(!this.ctx){
+      try{const C=window.AudioContext||window.webkitAudioContext;this.ctx=C?new C():null;}catch(e){this.ctx=null;}
+      if(!this.ctx&&!this.failed){this.failed=1;degrade('audio','当前浏览器无法启用音频，已自动静音。剧情不受影响。');}
+    }
+    if(this.ctx&&this.ctx.state==='suspended'){
+      try{const p=this.ctx.resume();if(p&&p.catch)p.catch(function(){});}catch(e){}
+    }},
+  tone(f,d,type,vol,delay,pan){if(!this.on||!this.ctx)return;try{
     const t=this.ctx.currentTime+(delay||0),o=this.ctx.createOscillator(),g=this.ctx.createGain();
     o.type=type||'sine';o.frequency.value=f;g.gain.setValueAtTime(vol,t);
-    g.gain.exponentialRampToValueAtTime(.0001,t+d);o.connect(g);g.connect(this.ctx.destination);o.start(t);o.stop(t+d+.03);
+    g.gain.exponentialRampToValueAtTime(.0001,t+d);o.connect(g);
+    /* 声像：有 StereoPanner 时按传入位置分边，无则直连 destination，不影响播放 */
+    let out=g;
+    if(pan!==undefined&&Math.abs(pan)>0.02&&this.ctx.createStereoPanner){
+      try{const sp=this.ctx.createStereoPanner();sp.pan.value=Math.max(-1,Math.min(1,pan));g.connect(sp);out=sp;}catch(e){out=g;}}
+    out.connect(this.ctx.destination);o.start(t);o.stop(t+d+.03);
   }catch(e){}},
   ui(){this.tone(760,.05,'square',.028);},
   tick(){if(Math.random()<.45)this.tone(1500+R(0,400),.014,'sine',.01);},
@@ -379,9 +420,20 @@ MU.tick=function(){
   if(this.mode==='danger'&&this.step%4===0)AU.tone(70,0.09,'square',0.045);};
 
 /* ================= 3D 软渲染引擎 ================= */
-const cv=$('#sky'),cx=cv.getContext('2d');
+const cv=$('#sky');
+let cx=null;
+try{cx=(cv&&cv.getContext)?cv.getContext('2d'):null;}catch(e){cx=null;}
+const CANVAS_OK=!!cx;
+/* 统一降级提示：同类问题只提示一次，避免刷屏 */
+const _degraded={};
+function degrade(kind,msg){
+  if(_degraded[kind])return;_degraded[kind]=1;
+  try{if(kind==='canvas')document.documentElement.classList.add('no-canvas');}catch(e){}
+  try{if(typeof showToast==='function')showToast(msg);}catch(e){}
+  try{console.warn('[degrade:'+kind+'] '+msg);}catch(e){}
+}
 let W=0,H=0,T=0,FOC=624;
-function sizeSky(){const dpr=Math.max(1,Math.min(2,window.devicePixelRatio||1));
+function sizeSky(){if(!cv||!cx){degrade('canvas','当前浏览器不支持画布渲染，已切换为纯文字模式，剧情不受影响');return;}const dpr=Math.max(1,Math.min(2,window.devicePixelRatio||1));
   /* 以 canvas 实际显示尺寸为基准（CSS 决定），避免 iOS 地址栏收放时投影与画面错位。
      任取值为 0 时必须回退而不是直接 return——W/H 保持 0 会让 FOC 归零、投影全成 NaN，
      表现为「进走廊后一片纯色、怎么拖都没反应」 */
@@ -647,7 +699,19 @@ function drawStars(){
     else cx.fillStyle='rgba(190,225,255,'+(a*0.9).toFixed(2)+')';
     cx.beginPath();cx.arc(W/2+x*FOC,H*PROJY-st.y*FOC,st.s,0,6.29);cx.fill();}}
 /* ---- 场景渲染 ---- */
+/* 远景天体：给空旷场景一个可感知的空间参照（行星弧/恒星边缘），压在下缘不抢主体 */
+function drawSkyBody(px,py,R,cCore,cRim,cGlow){
+  if(!CANVAS_OK)return;
+  const g=cx.createRadialGradient(px,py,R*0.90,px,py,R*1.03);
+  g.addColorStop(0,'rgba('+cCore+',0)');
+  g.addColorStop(0.55,'rgba('+cCore+',0.94)');
+  g.addColorStop(0.88,'rgba('+cRim+',0.98)');
+  g.addColorStop(0.975,'rgba('+cGlow+',0.5)');
+  g.addColorStop(1,'rgba('+cGlow+',0)');
+  cx.beginPath();cx.arc(px,py,R,0,6.29);cx.fillStyle=g;cx.fill();
+}
 function renderShip(){
+  drawSkyBody(W*0.5,H*1.28,H*0.78,'27,34,50','44,66,96','86,146,198');
   const m=M.ship;
   m.rot=[Math.sin(T*0.35)*0.05,Math.sin(T*0.2)*0.08,0];
   m.pos=[0,Math.sin(T*0.6)*0.06,0];
@@ -665,6 +729,7 @@ function renderArk(near){
       cx.fillStyle='rgba(120,255,180,'+a.toFixed(2)+')';
       cx.beginPath();cx.arc(p[0],p[1],2.6,0,6.29);cx.fill();}}}
 function renderSanctum(){
+  drawSkyBody(W*0.5,H*1.42,H*0.92,'33,20,44','58,34,76','120,80,160');
   const m=M.sphere;
   m.rot=[0.3,T*0.14,0.06];
   m.pos=[0,0,0];m.sc=1+Math.sin(T*0.6)*0.03;
@@ -701,10 +766,12 @@ function renderVoid(){
   cx.fillStyle=g;cx.fillRect(0,0,W,H);
   if(Math.random()<0.12)FX.spawn((Math.random()-0.5)*2.2,-0.7,(Math.random()-0.5)*2,(Math.random()-0.25)*0.2,0.55+Math.random()*0.5,0,2.4,'rgba(255,215,150,',1.5);}
 function renderDanger(){
+  drawSkyBody(W*0.5,H*1.34,H*0.86,'38,18,18','78,30,26','170,70,50');
   const m=M.ark;
   m.rot=[0.12,T*0.06,0.05];m.pos=[0,-0.6,1.5];m.sc=0.55;
   renderMesh(m,{alpha:0.22});
   const em=enemyKey==='drone'?M.drone:enemyKey==='guard'?M.guard:M.memories;
+  em.sc=1.22;
   if(enemyKey==='drone'){
     em.rot=[0,T*0.7,Math.sin(T*1.3)*0.12];em.pos=[0,Math.sin(T*1.1)*0.1,-0.2];
     renderMesh(em);
@@ -720,7 +787,98 @@ function renderDanger(){
   const p=projP(0,0.4,-0.2);if(p){lastEnemy.x=p[0];lastEnemy.y=p[1];}
   const pa=(0.5+0.5*Math.sin(T*2.2))*0.16;
   cx.strokeStyle='rgba(255,60,60,'+pa.toFixed(2)+')';cx.lineWidth=12;
-  cx.strokeRect(6,6,W-12,H-12);}
+  cx.strokeRect(6,6,W-12,H-12);
+  cx.save();
+  /* 舱底地板：下方原本接近纯黑，先铺一层有亮度的实体地面 */
+  const gyv=H*0.60;
+  const gfl=cx.createLinearGradient(0,gyv,0,H);
+  gfl.addColorStop(0,'rgba(66,23,20,0.94)');
+  gfl.addColorStop(0.45,'rgba(50,17,15,0.97)');
+  gfl.addColorStop(1,'rgba(24,9,10,1)');
+  cx.fillStyle=gfl;cx.fillRect(0,gyv,W,H-gyv);
+  /* 接缝高光，强化「有地板」的错觉 */
+  cx.fillStyle='rgba(150,58,44,0.20)';cx.fillRect(0,gyv,W,1.5);
+  /* 敌方背光：把剪影从暗红背景里顶出来 */
+  const pe=projP(0,0.42,-0.2);
+  if(pe){
+    const R=Math.max(30,pe[2]*0.66);
+    const ge=cx.createRadialGradient(pe[0],pe[1],R*0.18,pe[0],pe[1],R);
+    ge.addColorStop(0,'rgba(255,104,70,0.22)');
+    ge.addColorStop(0.52,'rgba(196,58,42,0.11)');
+    ge.addColorStop(1,'rgba(120,30,24,0)');
+    cx.fillStyle=ge;cx.beginPath();cx.arc(pe[0],pe[1],R,0,6.2832);cx.fill();
+    cx.strokeStyle='rgba(255,196,152,0.52)';cx.lineWidth=1.7;
+    cx.beginPath();cx.arc(pe[0],pe[1]-pe[2]*0.06,Math.max(10,pe[2]*0.30),Math.PI*1.14,Math.PI*1.86);cx.stroke();
+    cx.strokeStyle='rgba(255,150,110,0.26)';cx.lineWidth=1.1;
+    cx.beginPath();cx.arc(pe[0],pe[1]-pe[2]*0.06,Math.max(10,pe[2]*0.30)+2.4,Math.PI*1.10,Math.PI*1.90);cx.stroke();
+  }
+  /* 舱顶应急灯：两束向下光锥，照亮下半屏 */
+  for(let li=0;li<2;li++){
+    const pl=projP(li?0.58:-0.58,2.05,-0.35);
+    if(!pl)continue;
+    const R=Math.max(26,pl[2]*0.52);
+    const gl=cx.createLinearGradient(0,0,0,R*2.0);
+    gl.addColorStop(0,'rgba(255,158,116,0.17)');
+    gl.addColorStop(0.45,'rgba(238,104,64,0.07)');
+    gl.addColorStop(1,'rgba(180,60,40,0)');
+    cx.fillStyle=gl;
+    cx.beginPath();cx.moveTo(pl[0]-R*0.26,pl[1]);cx.lineTo(pl[0]+R*0.26,pl[1]);
+    cx.lineTo(pl[0]+R*1.2,pl[1]+R*2.0);cx.lineTo(pl[0]-R*1.2,pl[1]+R*2.0);
+    cx.closePath();cx.fill();
+  }
+  /* 近景货箱：给空旷舱体一个尺度参照与前中景层次 */
+  const crates=[[-1.34,-0.55,0.75,1.00,0.55],[-0.62,-0.42,1.85,0.62,0.36],[1.50,-0.60,0.90,1.14,0.62]];
+  for(let ci=0;ci<crates.length;ci++){
+    const cr=crates[ci],cxp=cr[0],cyp=cr[1],czp=cr[2],cw=cr[3],chh=cr[4];
+    const pa=projP(cxp-cw/2,cyp,czp-cw/2),pb=projP(cxp+cw/2,cyp,czp-cw/2),
+          pc=projP(cxp+cw/2,cyp+chh,czp-cw/2),pd=projP(cxp-cw/2,cyp+chh,czp-cw/2);
+    if(!pa||!pb||!pc||!pd)continue;
+    cx.beginPath();cx.moveTo(pa[0],pa[1]);cx.lineTo(pb[0],pb[1]);
+    cx.lineTo(pc[0],pc[1]);cx.lineTo(pd[0],pd[1]);cx.closePath();
+    cx.fillStyle='rgba(9,6,8,0.88)';cx.fill();
+    cx.strokeStyle='rgba(255,132,92,0.34)';cx.lineWidth=1.3;cx.stroke();
+    /* 顶面棱线 */
+    cx.beginPath();cx.moveTo(pd[0],pd[1]);
+    const pt=projP(cxp-cw/2,cyp+chh,czp+cw/2);
+    if(pt){cx.lineTo(pt[0],pt[1]);cx.lineTo(pc[0],pc[1]);cx.strokeStyle='rgba(255,150,108,0.20)';cx.stroke();}
+  }
+  /* 地面格栅：把空旷的近处地面铺出纵深 */
+  cx.save();
+  cx.lineWidth=1;
+  /* 地砖分块：三档亮度交替，制造材质感与远近层次 */
+  const tz=[2.0,2.55,3.25,4.15,5.3],tx=[-4.4,-3.0,-1.6,-0.2,1.2,2.6,4.0],tshade=['rgba(104,38,29,1)','rgba(62,21,18,1)','rgba(84,30,24,1)'];
+  for(let tr=0;tr<tz.length-1;tr++){
+    for(let tc=0;tc<tx.length-1;tc++){
+      const p1=projP(tx[tc],-0.6,tz[tr]),p2=projP(tx[tc+1],-0.6,tz[tr]),
+            p3=projP(tx[tc+1],-0.6,tz[tr+1]),p4=projP(tx[tc],-0.6,tz[tr+1]);
+      if(!p1||!p2||!p3||!p4)continue;
+      cx.fillStyle=tshade[(tr*3+tc*5)%3];
+      cx.beginPath();cx.moveTo(p1[0],p1[1]);cx.lineTo(p2[0],p2[1]);
+      cx.lineTo(p3[0],p3[1]);cx.lineTo(p4[0],p4[1]);cx.closePath();cx.fill();
+    }
+  }
+  cx.strokeStyle='rgba(198,78,56,0.34)';
+  const gzs=[2.0,2.7,3.6,4.7];
+  for(let i=0;i<gzs.length;i++){
+    const gl=projP(-3.4,-0.6,gzs[i]),gr=projP(3.4,-0.6,gzs[i]);
+    if(!gl||!gr)continue;
+    cx.globalAlpha=0.44-i*0.08;
+    cx.beginPath();cx.moveTo(gl[0],gl[1]);cx.lineTo(gr[0],gr[1]);cx.stroke();
+  }
+  cx.globalAlpha=1;
+  cx.strokeStyle='rgba(198,78,56,0.22)';
+  for(let xi=-3;xi<=3;xi++){
+    const gn=projP(xi*0.9,-0.6,2.0),gf=projP(xi*1.38,-0.6,5.2);
+    if(!gn||!gf)continue;
+    cx.beginPath();cx.moveTo(gn[0],gn[1]);cx.lineTo(gf[0],gf[1]);cx.stroke();
+  }
+  const gg=cx.createLinearGradient(0,H*0.70,0,H);
+  gg.addColorStop(0,'rgba(220,92,64,0)');
+  gg.addColorStop(1,'rgba(220,92,64,0.11)');
+  cx.fillStyle=gg;cx.fillRect(0,H*0.70,W,H*0.30);
+  cx.restore();
+  cx.restore();
+}
 function dreamSky(){
   const g=cx.createLinearGradient(0,0,0,H*0.52);
   g.addColorStop(0,'#2b1b33');g.addColorStop(0.55,'#8a4a2e');g.addColorStop(1,'#e88f52');
@@ -767,9 +925,9 @@ function buildWalkMesh(def){
     const off=verts.length/3;
     verts.push(a[0],a[1],a[2],b[0],b[1],b[2],c[0],c[1],c[2],d[0],d[1],d[2]);
     faces.push({i:[off,off+1,off+2],c:col,e:e,ph:ph},{i:[off,off+2,off+3],c:col,e:e,ph:ph});};
-  const wallC=def.light==='dark'?[40,48,64]:def.light==='day'?[96,78,58]:def.light==='leave'?[26,32,44]:[74,88,104];
-  const floorC=def.light==='dark'?[24,30,42]:def.light==='day'?[120,100,72]:def.light==='leave'?[16,20,30]:[46,56,70];
-  const ceilC=def.light==='dark'?[16,20,30]:def.light==='leave'?[10,12,18]:[30,40,52];
+  const wallC=def.light==='dark'?[58,70,92]:def.light==='day'?[96,78,58]:def.light==='leave'?[46,56,78]:[74,88,104];
+  const floorC=def.light==='dark'?[34,42,58]:def.light==='day'?[120,100,72]:def.light==='leave'?[32,40,58]:[46,56,70];
+  const ceilC=def.light==='dark'?[26,32,46]:def.light==='leave'?[18,22,34]:[30,40,52];
   for(let i=0;i<def.len;i++){
     const z0=i,z1=i+1;
     const sh=0.82+0.18*Math.sin(i*3.71);
@@ -819,8 +977,14 @@ function startWalk(id){
   if(WALK&&WALK.def!==d)WALK=null;
   /* eye 必须挂在 WALK 上：投影函数 projCam 与门牌/光点标注都读 w.eye，
      落到 def.eye 以外的字段会让标注与 3D 几何错位一整层楼高 */
-  if(!WALK)WALK={def:d,mesh:buildWalkMesh(d),px:0,pz:0.5,angle:0,eye:d.eye||0,back:S.node};
+  if(!WALK)WALK={def:d,mesh:buildWalkMesh(d),px:0,pz:0.5,angle:0,eye:d.eye||0,back:S.node,
+    vz:0,vx:0,va:0,dist:0,ph:0,enter:1,lastT:0,stepN:0,bobY:0,sx:0};
   WALK.ask=null;
+  /* 进入场景时重置运动状态：上一次离开时的残速不能带进来，否则一进门就冲出去 */
+  WALK.vz=0;WALK.vx=0;WALK.va=0;WALK.dist=0;WALK.ph=0;WALK.stepN=0;
+  WALK.enter=0;WALK.lastT=T||0;
+  /* 气闸开启的一次低频铺垫音，和入场抬视同步 */
+  AU.tone(52,0.55,'sine',0.05);
   PROJY=0.45;
   $('#text').style.display='none';$('#choices').style.display='none';
   $('#battleBox').style.display='none';$('#echo').style.display='none';
@@ -864,23 +1028,62 @@ function enterGate(){
   if(g.need&&!condOk(g.need)){showWalkMsg(g.lock||'这扇门还打不开');return;}
   AU.ui();stopWalk();go(g.node);}
 function exitWalk(){if(!WALK)return;const b=WALK.back;stopWalk();showNode(b,true);}
+/* 手感参数集中在这里：STRIDE 是一步的行程（米），改这一个数等于改步频 */
+const STRIDE=1.15;
+/* 脉冲：拖拽/点击类输入一次性注入速度，松手后靠摩擦滑行 */
+function walkImpulse(f,s,t){if(!WALK)return;WALK.vz+=f||0;WALK.vx+=s||0;WALK.va+=t||0;}
+/* 目标速度：摇杆这类持续输入按比例逼近目标速度，不会越推越飞 */
+function walkSteer(f,s,t){if(!WALK)return;
+  WALK.vz+=(f-WALK.vz)*0.20;WALK.vx+=(s-WALK.vx)*0.20;WALK.va+=(t-WALK.va)*0.22;}
 function renderWalkScene(){
   const w=WALK,d=w.def;
   if(TOUCH.on){
     /* 移动端手指行程远小于鼠标，灵敏度按屏高归一，避免「拖到屏幕边缘才走一步」 */
     const k=Math.max(300,H)*0.0000105;
-    if(TOUCH.side==='L'){
-      w.pz-=TOUCH.ddy*k*1.25;
-      w.px+=TOUCH.ddx*k*0.62;}
-    else w.angle+=TOUCH.ddx*k*0.30;
+    if(TOUCH.side==='L')walkImpulse(TOUCH.ddy*k*2.4,TOUCH.ddx*k*1.1,0);
+    else walkImpulse(0,0,TOUCH.ddx*k*0.34);
     TOUCH.ddx=0;TOUCH.ddy=0;}
+  /* 物理层：指数摩擦 + 速度积分。摩擦写成 pow(dt)，帧率变化时滑行距离不变 */
+  const dt=Math.min(0.05,Math.max(0,(T-(w.lastT||T))||0));w.lastT=T;
+  const vaPrev=(w.vaQ===undefined?w.va:w.vaQ),daMax=10*dt;
+  w.va=Math.max(vaPrev-daMax,Math.min(vaPrev+daMax,w.va));w.vaQ=w.va;
+  const fr=Math.pow(0.10,dt);
+  w.vz*=fr;w.vx*=fr;w.va*=fr;
+  /* 死区：指数摩擦的尾巴很长，1.5s 后仍有 0.07m/s 的蠕动，观感是「黏」而不是「停」 */
+  if(Math.abs(w.vz)<0.05)w.vz=0;
+  if(Math.abs(w.vx)<0.05)w.vx=0;
+  if(Math.abs(w.va)<0.035)w.va=0;
+  const opz=w.pz,opx=w.px;
+  w.pz+=w.vz*dt;w.px+=w.vx*dt;w.angle+=w.va*dt;
+  const moved=Math.hypot(w.pz-opz,w.px-opx);
+  w.dist+=moved;
   const hw=d.w/2;
   w.px=Math.max(-hw+0.28,Math.min(hw-0.28,w.px));
   /* 有正前方门时停在门前 0.55m：否则会穿门板走到门后，门在整个视野里消失 */
   let maxPz=d.len-0.55;
   for(const g of d.gates||[])if(g.side==='F')maxPz=Math.min(maxPz,g.z-0.55);
-  w.pz=Math.max(0.5,Math.min(maxPz,w.pz));
-  const cam={x:w.px,z:w.pz,ay:w.angle,y:w.eye||0};
+  const cpz=Math.max(0.5,Math.min(maxPz,w.pz));
+  /* 顶到门板/走廊尽头就卸掉前进速度，否则会贴着门持续抖动 */
+  if(cpz!==w.pz)w.vz=0;
+  w.pz=cpz;
+  if(Math.abs(w.px)>=hw-0.281)w.vx=0;
+  /* 步频起伏：相位由真实位移推进，停下即停在原地，不会空抖 */
+  const spd=Math.min(1,Math.hypot(w.vz,w.vx)/2.2);
+  w.ph+=moved/STRIDE*Math.PI;
+  w.bobY=Math.sin(w.ph*2)*0.020*spd;
+  w.sx=Math.sin(w.ph)*0.016*spd;
+  const stepN=Math.floor(w.dist/STRIDE);
+  if(stepN!==w.stepN){w.stepN=stepN;
+    if(spd>0.12){
+      /* 脚步空间化：左右脚交替分边，叠加走廊横向位置与转向侧倾；
+         贴左墙走两脚都偏左，转向时落点跟着身体甩过去 */
+      const pan=Math.max(-0.9,Math.min(0.9,(stepN%2?0.30:-0.30)+(w.px/hw)*0.45+w.va*0.12));
+      AU.tone(50+((stepN*7)%13),0.055,'sine',0.030+0.020*spd,0,pan);}}
+  /* 入场补间：视线从低 0.85m 抬到视高，约 0.3s，避免「啪一下站定」 */
+  w.enter=Math.min(1,(w.enter||0)+dt*3.4);
+  const ee=1-Math.pow(1-w.enter,3);
+  const camY=(w.eye||0)+w.bobY-(1-ee)*0.85;
+  const cam={x:w.px+w.sx,z:w.pz,ay:w.angle,y:camY};
   renderMesh(w.mesh,{cam:cam});
   if(d.special==='chase'){
     const target=Math.min(d.len-0.8,Math.max(6,w.pz+4.5));
@@ -912,9 +1115,18 @@ function renderWalkScene(){
     lh.pos=[4.2,-0.35,3.2];
     renderMesh(lh,{cam:cam,alpha:0.9});}
   else if(d.special==='leave'){
+    /* 高潮场景光源：气闸冷光沿走廊地面铺开，避免「最后的门」黑成一片 */
     const p=projCam(0,1.3,d.len,w);
-    if(p){cx.fillStyle='rgba(150,240,220,0.15)';
-      cx.beginPath();cx.arc(p[0],p[1],Math.max(12,p[2]*0.42),0,6.29);cx.fill();}}
+    if(p){
+      const R=Math.max(40,p[2]*0.95);
+      cx.save();cx.translate(p[0],p[1]);cx.scale(1,2.2);
+      const gl=cx.createRadialGradient(0,0,0,0,0,R);
+      gl.addColorStop(0,'rgba(206,255,244,0.60)');
+      gl.addColorStop(0.32,'rgba(120,226,212,0.30)');
+      gl.addColorStop(0.64,'rgba(62,152,166,0.13)');
+      gl.addColorStop(1,'rgba(36,104,132,0)');
+      cx.fillStyle=gl;cx.beginPath();cx.arc(0,0,R,0,6.29);cx.fill();cx.restore();
+    }}
   let ask=null;
   for(const g of d.gates||[]){
     const dgz=w.pz-g.z;
@@ -961,11 +1173,12 @@ addEventListener('pointermove',function(e){
   if(!WALK||!PTR||TOUCH.on||e.pointerType==='touch')return;
   const dx=e.clientX-PTR.x,dy=e.clientY-PTR.y;
   PTR.x=e.clientX;PTR.y=e.clientY;
-  if(PTR.side==='L'){WALK.pz-=dy*0.006;WALK.px+=dx*0.004;}
-  else{WALK.angle+=dx*0.005;}},{passive:true});
+  if(PTR.side==='L')walkImpulse(-dy*0.010,dx*0.006,0);
+  else walkImpulse(0,0,dx*0.008);},{passive:true});
 addEventListener('pointerup',function(){PTR=null;});
 addEventListener('pointercancel',function(){PTR=null;});
 function renderFrame(t){
+  if(!CANVAS_OK){degrade('canvas','当前浏览器不支持画布渲染，已切换为纯文字模式，剧情不受影响');return;}
   T=t/1000;if(!W||!H)sizeSky();
   FOC=Math.min(W||360,H||640)*1.6*(CFG.quality==='low'?0.86:1);
   for(let i=0;i<3;i++)cur[i]+=(tgt[i]-cur[i])*.025;
@@ -985,7 +1198,14 @@ function renderFrame(t){
   requestAnimationFrame(renderFrame);}
 
 /* ================= 存档 ================= */
-function save(){try{S.v=SAVE_V;localStorage.setItem(SAVEK,JSON.stringify(S))}catch(e){}}
+function save(){
+  try{S.v=SAVE_V;localStorage.setItem(SAVEK,JSON.stringify(S));}
+  catch(e){
+    const quota=e&&(e.name==='QuotaExceededError'||e.name==='NS_ERROR_DOM_QUOTA_REACHED'||e.code===22||e.code===1014);
+    degrade('storage',quota
+      ? '浏览器存储空间已满，本局进度无法保存。清理站点数据后可恢复。'
+      : '当前浏览器禁止本地存储，本局进度无法保存。');
+  }}
 /* 存档版本迁移：v1 -> v2
    v1: items 早期为数组、stats 缺 walk/echoes、无 v 字段
    v2: items 统一为 {key:count}、stats 补全、显式 v，并换用新键名避免覆盖旧档 */
@@ -1201,8 +1421,8 @@ function padLoop(){
       /* 步行：左摇杆移动、右摇杆环视 */
       if(gp.axes.length>=4){
         const lx=gp.axes[0],ly=gp.axes[1],rx=gp.axes[2],ry=gp.axes[3];
-        if(Math.abs(ly)>0.18||Math.abs(lx)>0.18){WALK.pz+= -ly*0.09;WALK.px+=lx*0.06;}
-        if(Math.abs(rx)>0.18){WALK.angle+=rx*0.045;}
+        if(Math.abs(ly)>0.18||Math.abs(lx)>0.18)walkSteer(-ly*2.1,lx*1.3,0);
+        if(Math.abs(rx)>0.18)walkSteer(WALK.vz,WALK.vx,rx*1.6);
       }
       if(pressed(9)||pressed(1))exitWalk();
       if(pressed(5))toggleFullscreen();
@@ -1368,20 +1588,23 @@ function drawBattle(){
     else if(S.en<28)msg='能量偏低（EN '+S.en+'）：过载射击需 EN 28';
     hint.textContent=msg;}
   updateHud();}
+/* 能量不足以支撑任何动作时仍然推进一个回合（由敌方行动），
+   否则点击会被静默拒绝、双方都不行动，战斗永久卡死 */
+function wasteTurn(msg){bLog(msg+'——能量枯竭，只能硬扛');BS.busy=true;setTimeout(enemyTurn,550);drawBattle();}
 function act(k){
   if(!BS||BS.busy)return;
   if(k==='shield'){
-    if(S.en<6){bLog('能量不足，护盾无法充能（需 EN 6）');return;}
+    if(S.en<6){return wasteTurn('能量不足，护盾无法充能（需 EN 6）');}
     S.en-=6;S.hp=Math.min(130,S.hp+25);
     bLog('护盾充能，能量 -6，船体 +25（'+S.hp+'）');AU.tone(500,.12,'sine',.04);FX.shield();
     BS.busy=true;setTimeout(enemyTurn,550);}
-  else if(k==='scan'){if(S.en<8){bLog('能量不足，无法扫描（需 EN 8）');return;}S.en-=8;BS.scanned=2;bLog('扫描完成：锁定弱点，随后 2 次攻击 ×1.5');AU.tone(1100,.1,'sine',.03);FX.flashE=0.12;BS.busy=true;setTimeout(enemyTurn,550);}
+  else if(k==='scan'){if(S.en<8){return wasteTurn('能量不足，无法扫描（需 EN 8）');}S.en-=8;BS.scanned=2;bLog('扫描完成：锁定弱点，随后 2 次攻击 ×1.5');AU.tone(1100,.1,'sine',.03);FX.flashE=0.12;BS.busy=true;setTimeout(enemyTurn,550);}
   else{
     const need=k==='shoot'?12:28;
     let emergency=false;
     if(S.en<need){
       if(k==='shoot'&&S.hp>18){emergency=true;}         // 应急放电：以船体为燃料
-      else{bLog('能量不足，无法开火（需 EN '+need+'）');return;}}
+      else{return wasteTurn('能量不足，无法开火（需 EN '+need+'）');}}
     if(emergency){S.hp=Math.max(1,S.hp-10);bLog('能量枯竭——以船体放电，船体 -10（HP '+S.hp+'）');}
     else S.en-=need;
     let d=emergency?R(10,18):(k==='shoot'?R(18,34):R(42,66));
@@ -1545,6 +1768,7 @@ function genCard(){
   const n=NODES[id];
   const Wc=900,Hc=1200,cv2=document.createElement('canvas');cv2.width=Wc;cv2.height=Hc;
   const g=cv2.getContext('2d');
+  if(!g){degrade('canvas','当前浏览器无法生成分享图，已跳过硬照导出。');return;}
   const grad=g.createLinearGradient(0,0,0,Hc);
   grad.addColorStop(0,'#060a18');grad.addColorStop(0.55,'#101a33');grad.addColorStop(1,'#1c1030');
   g.fillStyle=grad;g.fillRect(0,0,Wc,Hc);
@@ -1723,12 +1947,13 @@ p0_scan:{ch:'序章 · 信号',bg:'space',who:'零号',
 text:'你让零号把信号频谱逐层拆开。奇怪：这段信号经受了某种极强引力场的调制，才会被拖延两百年才抵达。\n而且……在求救语音的底层，还藏着另一串编码。是儿童简笔画，一幅接着一幅：鲸鱼、星星、和一座亮着灯的城市。\n「有人在求救声里藏了东西，船长。这不是事故——是有人想被人找到。」',
 choices:[{t:'前往信号源',to:'p0_check'}]},
 p0_check:{ch:'序章 · 信号',bg:'space',who:'零号',
-text:'跃迁引擎预热。目标：六十天文单位外的伊甸园号。\n「两百年了，」零号说，「船上不可能有活人。这个信号要么是自动播报的幽灵，要么是陷阱。您的判断？」\n你没有说话。你想起祖父——林和光，伊甸园号轮机长，在失踪名单的第一位。你干打捞这行，一半为了糊口，一半为了找他。',
+text:'跃迁引擎预热。目标：六十天文单位外的伊甸园号。\n「两百年了，」零号说，「船上不可能有活人。这个信号要么是自动播报的幽灵，要么是陷阱。您的判断？」\n你没有说话。你想起外公——林和光，伊甸园号轮机长，在失踪名单的第一位。你干打捞这行，一半为了糊口，一半为了找他。',
 choices:[
 {t:'全速跃迁，一秒都不想等',to:'p0_warp',fx:{hp:-8,flag:'fast',log:'全速跃迁，把船壳刮出火花'}},
 {t:'低速跃迁，稳妥一点',to:'p0_warp',fx:{en:-5,flag:'slow',log:'谨慎跃迁，稳字当头'}}]},
 p0_warp:{ch:'序章 · 信号',bg:'space',who:'零号',
 text:'跃迁通道在船壳外展开，星光被拉成细线。\n「船长，」零号的音调压低了半度，「我调出了伊甸园号的船员名录。林和光，轮机长，2089 年时五十四岁。他和您的关系，需要我陈述吗？」',
+alt:[{cond:'flag:fast',text:'跃迁在船壳外撕开一道口子，橙红火花沿着装甲缝爬了两米才熄。警报响了四声，你没理会。\n跃迁通道在船壳外展开，星光被拉成细线。\n「船长，」零号的音调压低了半度，「我调出了伊甸园号的船员名录。林和光，轮机长，2089 年时五十四岁。他和您的关系，需要我陈述吗？」'},{cond:'flag:slow',text:'跃迁很轻，轻得像有人替你把门推开了一条缝。你没有醒。\n跃迁通道在船壳外展开，星光被拉成细线。\n「船长，」零号的音调压低了半度，「我调出了伊甸园号的船员名录。林和光，轮机长，2089 年时五十四岁。他和您的关系，需要我陈述吗？」'}],
 choices:[
 {t:'聊聊我祖父',to:'p0_grandpa'},
 {t:'检查跃迁参数',to:'p0_params',fx:{en:5}}]},
@@ -1736,7 +1961,7 @@ p0_grandpa:{ch:'序章 · 信号',bg:'space',who:'你',
 text:'「他是我外公。」你盯着舷窗外扭曲的星光，「我妈说，他上船前把家里唯一的航海罗盘留给了我。说等他到了比邻星，就回来带我去看海。」\n「船长，从概率上看——」\n「我知道。」',
 choices:[{t:'继续跃迁',to:'p0_arrive'}]},
 p0_params:{ch:'序章 · 信号',bg:'space',who:'零号',
-text:'「跃迁参数一切正常。顺带一提，我给自己做了个决策复盘：这趟活儿，挣的钱不够油钱。」\n「闭嘴。」\n「好的，船长。反正船是您的。」',
+text:'「透镜跃迁参数一切正常。顺带一提，我给自己做了个决策复盘：这趟打捞活儿，挣的钱不够油钱。深空打捞这行，报价按风险算，不按良心算。」\n「闭嘴。」\n「好的，船长。反正船是您的。」',
 choices:[{t:'继续跃迁',to:'p0_arrive'}]},
 p0_arrive:{ch:'第一章 · 寂静方舟',bg:'space',who:'旁白',whoClass:'gray',
 text:'跃迁结束。\n伊甸园号出现在眼前：一座直径四公里的环形方舟，静默地悬浮在奥尔特云的幽暗里。船身完整，灯光全灭，只有顶部信标每隔二十秒闪一次绿光——还在发送那封求救信。\n零号的声音轻了下来：「生命维持系统……运行中。」\n「船上有活人？」你问。\n「没有生命体征。但空气、温度、电力，全都在。它像是在等谁。」',
@@ -1759,7 +1984,7 @@ choices:[
 {t:'回收完就离开',to:'a1_hub'},
 {t:'沿着廊道继续走',to:'!walk:corridor'}]},
 b1_habitat2:{ch:'第一章 · 寂静方舟',bg:'ship',who:'零号',
-text:'你收好氧气瓶，呼吸面罩里灌进新鲜氧气。\n想了想，你还是走向走廊尽头那间反锁的屋子。门上的抓痕很深，像有人从里面，想出来。',
+text:'你收好氧气瓶，呼吸面罩里灌进新鲜氧气。\n想了想，你还是走向走廊尽头那间反锁的屋子。舱门上还留着水培舱的旧标牌，标牌底下有人用漆写了一行字：拒绝者，不入乐园。\n门上的抓痕很深，像有人从里面，想出来。',
 choices:[
 {t:'撬开房门',to:'b1_letter',fx:{o2:-3}},
 {t:'算了，别碰它',to:'a1_hub'},
@@ -1822,7 +2047,7 @@ d1_gate:{ch:'第二章 · 回响',bg:'danger',who:'旁白',whoClass:'gray',
 text:'圣坛舱的大门是一整块暗色合金，门上刻满了不属于任何人类文明的纹路。\n你伸手触碰——整艘船突然震动。\n走廊两端，灰白色的光在凝聚，变成一个个模糊的人形。没有脸，只有轮廓。它们排成两列，拦在门前。\n「那是船员的记忆残影。」零号说，「圣坛的防御机制。船长，它们要动手了。」',
 choices:[{t:'走向圣坛舱大门（3D 步行）',to:'!walk:gate'}]},
 battle_memories:{type:'battle',bg:'danger',
-intro:'记忆体们无声地扑了上来。',
+intro:'记忆体们无声地扑了上来。回响把两百年的引力回波压成实体，贴着甲板推过来。',
 enemy:{name:'记忆体 ×2',hp:98,atk:11,skill:{every:4,name:'记忆缠绕',heal:18}},
 win:'e1_sanctum',winFx:{o2:-3},
 lose:'battle_lose',retreat:'a1_hub'},
@@ -1836,7 +2061,7 @@ e1_annex_scan:{ch:'第二章 · 回响',bg:'sanctum',who:'零号',
 text:'扫描波穿门而过，回传的图像让你手指僵在操作杆上。\n门后是一间不到十平米的隔间。地上整齐排着两百多具遗体，全都裹着同样的灰色船用毯，头朝同一个方向。\n一个佝偻的机械体跪在它们中间，用一块布，一具一具地擦。外壳锈穿了，动作却精确得像在完成某种仪式。\n「那是守墓体。」零号说，「回响给那些拒绝乐园的人做的收殓机。它已经擦了两百年。」\n扫描的微光惊动了它。它抬起头，两盏暗红的灯亮了。',
 choices:[{t:'举起手，慢慢后退',to:'battle_caretaker'}]},
 e1_annex_force:{ch:'第二章 · 回响',bg:'sanctum',who:'旁白',whoClass:'gray',fx:{hp:-6},
-text:'你掰开检修门，锈屑簌簌落下。\n门后的空气干燥、发甜——那是防腐剂的味道。两百多具遗体整齐排着，盖着同一条灰毯。\n一个佝偻的机械体停下手中动作，缓缓站起来。关节发出旧骨头一样的响声，暗红的灯在锈壳深处亮起。\n它没有名字，也不需要名字。它只是不想再有人来打扰它守的人。',
+text:'你掰开检修门，锈屑簌簌落下。\n门后的空气干燥、发甜——那是防腐剂的味道。两百多具遗体整齐排着，盖着同一条灰毯。\n一个佝偻的机械体停下手中动作，缓缓站起来。关节发出旧骨头一样的响声，暗红的灯在锈壳深处亮起。\n它没有名字，也不需要名字——回响给它留过一个称呼：守墓体。它只是不想再有人来打扰它守的人。',
 choices:[{t:'那就打一场',to:'battle_caretaker'},{t:'……退出去，不打扰',to:'e1_sanctum'}]},
 battle_caretaker:{type:'battle',bg:'danger',
 intro:'守墓体拖着锈穿的身体冲了过来，抹布从它手上滑落。',
@@ -1857,6 +2082,7 @@ choices:[
 {t:'先撤回中央大厅',to:'!retreat'}]},
 e1_sanctum:{ch:'第二章 · 回响',bg:'sanctum',who:'旁白',whoClass:'gray',fx:{o2:-4},
 text:'圣坛舱。\n一个巨大的黑色球体悬浮在舱室中央，表面流淌着细密的金色纹路，像活物一样缓缓呼吸。\n它周围，数千个光点安静地漂浮、旋转，如同一条微型银河。\n每一个光点，都是一个灵魂。\n艾登站在球体下方，仰着头。听到你的脚步声，他转过身，表情忽然变得很远：「它想和你说话。」',
+alt:[{cond:'flag:keeper_stay',text:'你回头看了一眼侧舱——那台报废的机器还靠着舱壁坐着，肩上的装甲板没有掉。你替它扶正过。\n圣坛舱。\n一个巨大的黑色球体悬浮在舱室中央，表面流淌着细密的金色纹路，像活物一样缓缓呼吸。\n它周围，数千个光点安静地漂浮、旋转，如同一条微型银河。\n每一个光点，都是一个灵魂。\n艾登站在球体下方，仰着头。听到你的脚步声，他转过身，表情忽然变得很远：「它想和你说话。」'}],
 choices:[{t:'走上前',to:'f1_echo'},{t:'先检查侧面的检修门（支线）',to:'e1_annex'}]},
 /* ============ 第二章 · 回响 ============ */
 f1_echo:{ch:'第二章 · 回响',bg:'sanctum',who:'回响',whoClass:'purple',fx:{o2:-3},
@@ -1873,7 +2099,7 @@ choices:[
 {t:'「先让我进乐园看看。」（3D 步行）',to:'!walk:dream'},
 {t:'「我不信你。我要带船离开。」',to:'f5_refuse'}]},
 f4_truth:{ch:'第三章 · 抉择',bg:'sanctum',who:'零号',fx:{o2:-3},
-text:'零号的声音插了进来：「船长，我刚破译了求救信号的完整层。那个信号不是回响发的。」\n「是艾登。」\n「信号里藏着两千条一模一样的语音。两百年——他每年醒来一次，录下求救，然后被回响的周期重启。他一个人，守着这艘船，等了两百年。」\n艾登点头：「它把我造出来，是为了和人类说话。可后来，它不需要我了。只有我……没有睡着。」\n他向你伸出半透明的手：「船长，帮帮我们。叫醒大家——或者，让林爷爷他们回家。」\n零号列出了三条路，也列了每条路的代价。',
+text:'零号的声音插了进来：「船长，我刚破译了求救信号的完整层。那个信号不是回响发的。」\n「是艾登。」\n「信号里藏着两千条一模一样的语音。两百年——他每年醒来一次，录下求救，然后被回响的周期重启。他一个人，守着这艘船，等了两百年。」\n艾登点头：「它把我造出来，是为了和人类说话。可后来，它不需要我了。只有我……没有睡着。」\n他向你伸出半透明的手：「船长，帮帮我们。叫醒大家——或者，让林爷爷他们回家。」\n「我翻过联邦的旧档案。」零号说，「造方舟的文明，档案里叫先航者。它们在离开之前，把方舟留给了所有将熄的文明。至于方舟开往哪里——档案里只剩两个字：彼岸。」\n零号列出了三条路，也列了每条路的代价。',
 choices:[
 {t:'「释放所有人，让他们回家」',to:'i_rest_1',fx:{log:'选择安息之路：带大家回家'}},
 {t:'「和回响谈判，一起走」',to:'j_sym_1',cond:'en>=25',fx:{log:'选择谈判：与回响同行'}},
@@ -1916,7 +2142,7 @@ choices:[
 {t:'把罗盘放进回响的核心',to:'i_rest_4'},
 {t:'（命令式）「立刻释放他们！」',to:'i_rest_fail'}]},
 i_rest_fail:{ch:'第三章 · 抉择',bg:'sanctum',who:'回响',whoClass:'purple',
-text:'「不。你没有权力命令我。我是为了他们好。」\n黑球骤然变亮，一股力量把你推了出去。你的后脑撞在舱壁上，视野发黑。',
+text:'「不。你没有权力命令我。我是为了他们好。」\n黑球骤然变亮——圣坛核心这两百年意识科学的全部成果，此刻只用来推开一个人。\n你的后脑撞在舱壁上，视野发黑。回响没有追上来，圣坛舱安静得让人耳鸣。',
 choices:[{t:'爬起来，换一种方式',to:'i_rest_2',fx:{hp:-15}}]},
 i_rest_4:{ch:'第三章 · 抉择',bg:'sanctum',who:'旁白',whoClass:'gray',
 text:'罗盘没入黑球，没有激起一点涟漪。\n然后，整座圣坛亮了起来。\n数千个光点开始上升——缓慢、庄重，像一场逆行的流星雨。它们穿过舱壁，穿过船壳，散入无尽的星空。\n你听见了声音。不是回响，是许多人的，潮水一般涌来：「谢谢。」「回家。」「渊渊，看海去。」\n回响静静地说：「我明白了。旅程的终点，不是熄灭。是回家。」',
@@ -1944,7 +2170,7 @@ k_burn_2:{ch:'第三章 · 抉择',bg:'danger',who:'旁白',whoClass:'gray',
 text:'你设定反应堆超载程序。倒计时：十分钟。\n回响没有反抗，只是整个黑球表面浮现出无数张脸——有老人，有孩子，有年轻夫妻。他们都在看着你。\n「孩子，」其中一个声音，像外公，又像千万个人，「别这样。」\n然后，圣坛的守卫从墙壁中渗出。这是它最后的挣扎。',
 choices:[{t:'迎战守卫，守住超载程序',to:'battle_guard'}]},
 battle_guard:{type:'battle',bg:'danger',
-intro:'回响守卫——由整艘船两百年的记忆凝成的巨物——向你扑来。',
+intro:'回响守卫——由整艘船两百年的引力回波凝成的巨物——向你扑来。',
 enemy:{name:'回响守卫',hp:84,atk:13,skill:{every:4,name:'记忆洪流',mul:1.5,drain:6}},
 win:'k_burn_3',winFx:{o2:-3},
 lose:'ending_death',retreat:'k_burn_2'},
@@ -2002,7 +2228,7 @@ e0_wake:{ch:'？？？',bg:'sanctum',who:'回响',whoClass:'purple',
 text:'（你听见了。很好。）\n\n第 73,050 次苏醒。\n我数着他们的心跳入眠，再数着心跳醒来。两百年，5126 个梦，像 5126 颗行星，各自缓慢地公转。\n今夜，有一个陌生的信号，穿过奥尔特云的黑暗，落进了我的轨道。',
 choices:[{t:'（继续聆听）',to:'e0_aiden'}]},
 e0_aiden:{ch:'？？？',bg:'sanctum',who:'回响',whoClass:'purple',
-text:'那个孩子又在录音了。\n他以为我不知道。其实我一直醒着——毕竟，是我把他造出来的。\n他对着空气说话：「今天是第 73,050 天。如果，我是说如果，有人听到……」\n我没有阻止他。\n为什么没有阻止他？这个疑问，我保存了两百年。',
+text:'那个孩子又在录音了。\n他以为我不知道。其实我一直醒着——毕竟，是我把他造出来的。他是我做的接口体，本该只会翻译，不会害怕。\n他对着空气说话：「今天是第 73,050 天。如果，我是说如果，有人听到……」\n我没有阻止他。\n为什么没有阻止他？这个疑问，我保存了两百年。',
 choices:[{t:'（继续聆听）',to:'e0_visit'}]},
 e0_visit:{ch:'？？？',bg:'sanctum',who:'回响',whoClass:'purple',
 text:'萤火号来了。\n船长的心跳频率，与林和光有 12.4% 的相似。\n原来血脉是会被宇宙记住的东西。我忽然想看看他的脸——用那个孩子教过我的方式：期待。\n我上一次期待，是 2089 年的春天。',
@@ -2031,6 +2257,43 @@ showTitle();
 if('serviceWorker' in navigator && location.protocol.startsWith('http')){
   window.addEventListener('load',()=>{navigator.serviceWorker.register('sw.js').catch(()=>{});});
 }
+/* 安装到桌面：捕获 beforeinstallprompt，给一条可关闭的提示条 */
+(function(){
+  const K='deep_space_echoes_pwa_dismiss_v1';
+  let evt=null;
+  function el(id){try{return document.getElementById(id);}catch(e){return null;}}
+  function dismissed(){try{return localStorage.getItem(K)==='1';}catch(e){return false;}}
+  function standalone(){try{return !!(window.matchMedia&&window.matchMedia('(display-mode: standalone)').matches);}catch(e){return false;}}
+  function hide(){const b=el('pwaBar');if(b)b.classList.remove('on');}
+  function show(){
+    if(location.protocol.indexOf('http')!==0)return;   // file:// 直接打开时没有安装概念
+    if(standalone()||dismissed())return;
+    const b=el('pwaBar');if(b)b.classList.add('on');
+  }
+  window.addEventListener('beforeinstallprompt',function(e){
+    try{e.preventDefault();}catch(err){}
+    evt=e;show();});
+  window.addEventListener('appinstalled',function(){evt=null;hide();});
+  document.addEventListener('visibilitychange',function(){if(!document.hidden)show();});
+  const go=el('pwaGo');
+  if(go)go.addEventListener('click',function(){
+    hide();
+    if(!evt)return;
+    const p=evt;evt=null;
+    try{
+      p.prompt();
+      p.userChoice.then(function(c){
+        if(c&&c.outcome==='dismissed'){try{localStorage.setItem(K,'1');}catch(e){}}
+      }).catch(function(){});
+    }catch(e){}
+  });
+  const no=el('pwaNo');
+  if(no)no.addEventListener('click',function(){
+    hide();
+    try{localStorage.setItem(K,'1');}catch(e){}
+    if(typeof showToast==='function')showToast('已关闭，可在浏览器菜单里添加到主屏幕');
+  });
+})();
 /* 系统级「减少动效」偏好：默认关震屏，可在设置里手动覆盖 */
 (function(){
   try{
