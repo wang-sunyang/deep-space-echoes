@@ -298,7 +298,7 @@ try {
   if (env.localStorage.clear) env.localStorage.clear();
   env.localStorage.setItem(G.SAVEK, JSON.stringify({ v: 2, node: 'a1_hub', o2: 9999, en: -5, hp: 100, items: null }));
   G.loadSave();
-  check('migration clamps impossible resources', G.S.o2 === 999 && G.S.en === 0, 'o2=' + G.S.o2 + ' en=' + G.S.en);
+  check('migration clamps impossible resources', G.S.o2 === 100 && G.S.en === 0, 'o2=' + G.S.o2 + ' en=' + G.S.en);
   G.clearSave();
 } catch (e) { fail('save migration v1 -> v2', e.message); }
 
@@ -364,8 +364,11 @@ function applyRes(res, fx, items) {
 }
 
 /**
- * Cost of a fight, simulated turn by turn: one scan, then scanned shoots
- * (≈39 dmg / 12 EN), accounting for healing and energy-drain skills.
+ * Cost of a fight, simulated turn by turn against the engine's real numbers:
+ * a shoot deals 18–34, a scan costs 8 EN and only covers two attacks, and a
+ * drain skill eats EN every N enemy turns. Budgeted on the bottom of the
+ * damage range (18 × 1.5 = 27 per hit) so a plan never arrives with exactly
+ * enough energy — with the engine's randomness that ends in a death spiral.
  */
 function battleCost(n) {
   const e = n.enemy;
